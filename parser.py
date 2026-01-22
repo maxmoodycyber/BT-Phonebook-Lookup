@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-import os
 import re
 import subprocess
+import os
 import sys
 from PyPDF2 import PdfReader
 
@@ -29,6 +29,33 @@ def extract_text_using_pdftotext(pdf_path):
         print(f"pdftotext failed for {pdf_path}: {e}")
         return None
 
+def extract_text_from_pdfs(pdf_directory):
+    """Extract text from PDFs using pdftotext."""
+    extracted_text = ""
+
+    if not os.path.exists(pdf_directory):
+        print(f"PDF directory not found: {pdf_directory}")
+        return extracted_text
+
+    pdf_files = sorted([f for f in os.listdir(pdf_directory) if f.endswith('.pdf')])
+
+    if not pdf_files:
+        print("No PDFs found. Running scraper...")
+        subprocess.run([sys.executable, 'scraper.py'])
+        pdf_files = sorted([f for f in os.listdir(pdf_directory) if f.endswith('.pdf')])
+
+    for pdf_file in pdf_files:
+        pdf_path = os.path.join(pdf_directory, pdf_file)
+        try:
+            print(f"Extracting text from {pdf_file}...")
+            result = subprocess.run(['pdftotext', pdf_path, '-'],
+                                    capture_output=True, text=True, check=True)
+            extracted_text += result.stdout
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            print(f"Error extracting {pdf_file}: {e}")
+
+    return extracted_text
+
 def extract_text(pdf_path):
     """
     Extract text from a PDF file.
@@ -51,13 +78,16 @@ def extract_text(pdf_path):
 
 def parse_records(text):
     """
-    Parse the raw text from a PDF into individual records.
-    In this implementation, a record is assumed to end when a line contains a phone number,
-    detected by a regular expression matching a pattern like "(01202) 525072".
-    Returns a list of individual records.
+    Parse residential listings with surname tracking.
+
+    Handles the BT phonebook abbreviation pattern where:
+    - Full surname appears once: SURNAME, initials, address ... phone
+    - Subsequent entries with the same surname: S, initials, address ... phone
+    - Where 'S' is just the first letter of the tracked surname
     """
     records = []
     current_record = ""
+    current_surname = None
     # Define a regex pattern to identify a phone number: (digits) optional-space digits.
     phone_pattern = re.compile(r'\(\d+\)\s*\d+')
     
@@ -66,7 +96,15 @@ def parse_records(text):
         line = line.strip()
         if not line:
             continue
-        
+        if line.find(",") > -1:
+            elements = line.split(",", 1) # we're only interested in surname
+            surname = elements[0].strip()
+            rest_of_record = elements[1].strip()
+            if len(surname) == 1 and current_surname:
+                surname = current_surname
+            else:
+                current_surname = surname
+            line = surname + ", " + rest_of_record
         # Append the current line to the accumulating record.
         if current_record:
             current_record += " " + line
@@ -103,34 +141,92 @@ def index_pdfs():
                     index_file.write(f"{filename}: {record}\n")
     print(f"\nIndexing complete. {INDEX_FILE} has been created.")
 
-def search_index(query):
+def parse_search_query(query_string):
     """
-    Search the INDEX_FILE for the provided query using ripgrep (rg).
-    The search is case-insensitive and uses the -F flag to treat the query as a fixed (literal) string.
-    Displays the search results on stdout.
+    Parse the user's search query.
+    Supports formats:
+    - "surname", "address"  (both surname and address)
+    - "surname"             (surname only)
+    - "address"             (address only)
+    - phone                 (phone number)
+
+    Returns a tuple: (search_type, criteria_list)
+    search_type: 'both', 'surname', 'address', 'phone'
+    criteria_list: list of search terms
+    """
+    query_string = query_string.strip()
+
+    # Check if query contains comma-separated quoted values
+    # e.g., "brown", "avenue lawns"
+    if query_string.startswith('"') and query_string.count('"') >= 4:
+        # Extract quoted strings
+        parts = re.findall(r'"([^"]+)"', query_string)
+        if len(parts) >= 2:
+            return ('both', [parts[0].strip(), parts[1].strip()])
+        elif len(parts) == 1:
+            return ('surname', [parts[0].strip()])
+
+    # Single query (no quotes)
+    # Check if it's a phone number (contains parentheses or multiple digits)
+    if re.search(r'\(\d+\)|\d{3,}', query_string):
+        return ('phone', [query_string])
+
+    # Default: treat as surname
+    return ('surname', [query_string])
+
+
+def search_index(search_type, criteria_list):
+    """
+    Search the INDEX_FILE using ripgrep with multiple criteria.
+    search_type: 'both', 'surname', 'address', 'phone'
+    criteria_list: list of search terms
     """
     try:
-        # Run ripgrep with:
-        #   -i: case-insensitive search
-        #   -F: fixed-string search (no regex interpretation)
-        result = subprocess.run(
-            ["rg", "-iF", query, INDEX_FILE],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        output = result.stdout
-        if output:
-            print("\nSearch results:\n")
-            print(output)
+        if search_type == 'both':
+            # Both surname and address: search for surname first, then filter by address
+            surname, address = criteria_list[0], criteria_list[1]
+
+            # Search for surname (case-insensitive)
+            result = subprocess.run(
+                ["rg", "-i", f"^[^:]*: *{re.escape(surname)},", INDEX_FILE],
+                capture_output=True,
+                text=True,
+                check=False
+            )
+
+            if result.returncode == 0 and result.stdout:
+                # Filter results by address
+                lines = result.stdout.strip().split('\n')
+                filtered_lines = [line for line in lines if address.lower() in line.lower()]
+
+                if filtered_lines:
+                    print(f"\nSearch results for '{surname}' on '{address}':\n")
+                    for line in filtered_lines:
+                        print(line)
+                else:
+                    print(f"No records found for '{surname}' on '{address}'")
+            else:
+                print(f"No records found for surname '{surname}'")
+
         else:
-            print("No matching records found.")
-    except subprocess.CalledProcessError as e:
-        # An exit code of 1 indicates no matches; any other error is reported.
-        if e.returncode == 1:
-            print("No matching records found.")
-        else:
-            print("Error running ripgrep:", e)
+            # Single criterion search (surname, address, or phone)
+            query = criteria_list[0]
+            result = subprocess.run(
+                ["rg", "-iF", query, INDEX_FILE],
+                capture_output=True,
+                text=True,
+                check=False
+            )
+
+            if result.returncode == 0 and result.stdout:
+                print(f"\nSearch results for '{query}':\n")
+                print(result.stdout)
+            else:
+                print(f"No matching records found for '{query}'.")
+
+    except Exception as e:
+        print(f"Error during search: {e}")
+
 
 def main():
     """
@@ -139,32 +235,59 @@ def main():
     - Ensures that the INDEX_FILE exists by indexing the PDFs if necessary.
     - Prompts the user for a search query and uses ripgrep to search through the index.
     """
+
     # Check if the PDFs directory exists and is not empty; if empty, run scraper.py to download PDFs.
-    if (not os.path.exists(PDF_DIR) or 
-        not any(fname.lower().endswith(".pdf") for fname in os.listdir(PDF_DIR))):
+    if (not os.path.exists(PDF_DIR) or
+            not any(filename.lower().endswith(".pdf") for filename in os.listdir(PDF_DIR))):
         print("No PDF files found in the 'pdfs' directory. Running scraper.py to download PDFs...")
         subprocess.run([sys.executable, "scraper.py"])
-    
+
     # Verify again that the PDF directory now contains PDF files.
-    if not os.path.exists(PDF_DIR) or not any(fname.lower().endswith(".pdf") for fname in os.listdir(PDF_DIR)):
+    if not os.path.exists(PDF_DIR) or not any(filename.lower().endswith(".pdf") for filename in os.listdir(PDF_DIR)):
         print("No PDF files were downloaded. Exiting.")
         sys.exit(1)
-    
+
     # If the index file does not exist, create it by indexing the PDFs.
     if not os.path.exists(INDEX_FILE):
         print("Index file not found. Indexing PDFs...")
         index_pdfs()
     else:
         print(f"Using existing index file: {INDEX_FILE}")
-    
-    # Prompt the user for a search query.
-    query = input("\nEnter search query (name, address, or phone): ").strip()
-    if not query:
-        print("No query provided, exiting.")
-        sys.exit(0)
-    
-    # Search the index for the query and display results.
-    search_index(query)
+
+    # Interactive search loop
+    print("\n" + "=" * 80)
+    print("BT Phonebook Search")
+    print("=" * 80)
+    print("Search options:")
+    print('  Surname only:        brown')
+    print('  Address only:        avenue lawns')
+    print('  Both:                "brown", "avenue lawns"')
+    print('  Phone:               01224 123456')
+    print('  (Type "quit" to exit)\n')
+
+    while True:
+        try:
+            query_input = input("Enter search query: ").strip()
+
+            if query_input.lower() == 'quit':
+                print("Exiting...")
+                break
+
+            if not query_input:
+                continue
+
+            # Parse the query
+            search_type, criteria = parse_search_query(query_input)
+
+            # Perform the search
+            search_index(search_type, criteria)
+
+        except KeyboardInterrupt:
+            print("\n\nExiting...")
+            break
+        except Exception as e:
+            print(f"Error: {e}")
+
 
 # Run the main function if this script is executed directly.
 if __name__ == "__main__":
