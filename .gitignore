@@ -162,7 +162,8 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 .idea/
 .venv/
-.DS_Store/
+.DS_Store
 pdfs/
 records_index.txt
+index.tar.gz
 pdfs.txt
