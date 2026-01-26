@@ -29,33 +29,6 @@ def extract_text_using_pdftotext(pdf_path):
         print(f"pdftotext failed for {pdf_path}: {e}")
         return None
 
-def extract_text_from_pdfs(pdf_directory):
-    """Extract text from PDFs using pdftotext."""
-    extracted_text = ""
-
-    if not os.path.exists(pdf_directory):
-        print(f"PDF directory not found: {pdf_directory}")
-        return extracted_text
-
-    pdf_files = sorted([f for f in os.listdir(pdf_directory) if f.endswith('.pdf')])
-
-    if not pdf_files:
-        print("No PDFs found. Running scraper...")
-        subprocess.run([sys.executable, 'scraper.py'])
-        pdf_files = sorted([f for f in os.listdir(pdf_directory) if f.endswith('.pdf')])
-
-    for pdf_file in pdf_files:
-        pdf_path = os.path.join(pdf_directory, pdf_file)
-        try:
-            print(f"Extracting text from {pdf_file}...")
-            result = subprocess.run(['pdftotext', pdf_path, '-'],
-                                    capture_output=True, text=True, check=True)
-            extracted_text += result.stdout
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            print(f"Error extracting {pdf_file}: {e}")
-
-    return extracted_text
-
 def extract_text(pdf_path):
     """
     Extract text from a PDF file.
@@ -94,31 +67,31 @@ def parse_records(text):
     # Process the text line by line.
     for line in text.splitlines():
         line = line.strip()
-        if not line:
-            continue
-        if line.find(",") > -1:
-            elements = line.split(",", 1) # we're only interested in surname
-            surname = elements[0].strip()
-            rest_of_record = elements[1].strip()
-            if len(surname) == 1 and current_surname:
-                surname = current_surname
+        if line:
+            if line.find(",") > -1:
+                elements = line.split(",", 1) # we're only interested in surname
+                surname = elements[0].strip()
+                rest_of_record = elements[1].strip()
+                if len(surname) == 1 and current_surname:
+                    surname = current_surname
+                else:
+                    current_surname = surname
+
+                line = surname + ", " + rest_of_record
+            # Append the current line to the accumulating record.
+            if current_record:
+                current_record += " " + line
             else:
-                current_surname = surname
-            line = surname + ", " + rest_of_record
-        # Append the current line to the accumulating record.
-        if current_record:
-            current_record += " " + line
-        else:
-            current_record = line
+                current_record = line
         
-        # If the line contains a phone number, assume the record is complete.
-        if phone_pattern.search(line):
-            records.append(current_record)
-            current_record = ""
-    
-    # If there is any leftover text that didn't end with a phone number, add it as a record.
-    if current_record:
-        records.append(current_record)
+            # If the line contains a phone number, assume the record is complete.
+            if phone_pattern.search(line):
+                records.append(current_record)
+                current_record = ""
+            elif phone_pattern.search(current_record):
+                records.append(current_record)
+                current_record = ""
+
     return records
 
 def index_pdfs():
