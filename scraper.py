@@ -1,8 +1,90 @@
 #!/usr/bin/env python3
 import os
 import requests
+import time
+import random
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
+
+# Create pdfs directory if it doesn't exist
+if not os.path.exists('pdfs'):
+    os.makedirs('pdfs')
+
+# Browser-like User-Agent to bypass BT's checks
+headers = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+    'Accept': 'application/pdf',
+    'Referer': 'https://www.bt.com/help/the-phone-book/a-z-directory-finder',
+    'Accept-Language': 'en-US,en;q=0.9',
+}
+
+def download_pdfs_from_file(filename='pdfs.txt'):
+    """
+    Read PDF URLs from pdfs.txt and download them.
+    Expected format: one URL per line
+    """
+    if not os.path.exists(filename):
+        print(f"Error: {filename} not found in project root")
+        return
+
+    with open(filename, 'r') as f:
+        urls = [line.strip() for line in f if line.strip()]
+
+    if not urls:
+        print(f"No URLs found in {filename}")
+        return
+
+    print(f"Found {len(urls)} URLs to download from {filename}")
+
+    successful = 0
+    failed = 0
+
+    for url in urls:
+        try:
+            delay = random.uniform(1, 3)  # Random 1-3 second delay
+            time.sleep(delay)
+            # Extract filename from URL
+            parsed_url = urlparse(url)
+            filename_from_url = parsed_url.path.split('/')[-1]
+
+            # If no filename in path, use the full URL hash as filename
+            if not filename_from_url or '.' not in filename_from_url:
+                filename_from_url = f"phonebook_{successful + failed + 1}.pdf"
+
+            filepath = os.path.join('pdfs', filename_from_url)
+
+            # Skip if already downloaded
+            if os.path.exists(filepath):
+                print(f"✓ Already exists: {filename_from_url}")
+                successful += 1
+                continue
+
+            print(f"⬇ Downloading: {filename_from_url}...", end=' ', flush=True)
+
+            # Download with timeout and stream for large files
+            response = requests.get(url, headers=headers, timeout=30, stream=True)
+            response.raise_for_status()
+
+            # Write to file in chunks
+            with open(filepath, 'wb') as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if chunk:
+                        f.write(chunk)
+
+            file_size_mb = os.path.getsize(filepath) / (1024 * 1024)
+            print(f"✓ ({file_size_mb:.1f} MB)")
+            successful += 1
+
+        except requests.exceptions.RequestException as e:
+            print(f"✗ Failed: {str(e)}")
+            failed += 1
+        except Exception as e:
+            print(f"✗ Error: {str(e)}")
+            failed += 1
+
+    print(f"\n=== Summary ===")
+    print(f"Downloaded: {successful}/{len(urls)}")
+    print(f"Failed: {failed}/{len(urls)}")
 
 def download_pdf(pdf_url, folder='pdfs'):
     """
@@ -76,4 +158,5 @@ def main():
 
 # If the script is run directly (not imported), execute the main function.
 if __name__ == "__main__":
-    main()
+    # main()
+    download_pdfs_from_file('pdfs.txt')
